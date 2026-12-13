@@ -1,0 +1,20 @@
+
+{
+  "name": "veggymart-platform",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/customer",
+    "apps/admin",
+    "packages/shared"
+  ],
+  "scripts": {
+    "dev:customer": "npm run dev --workspace=apps/customer",
+    "dev:admin": "npm run dev --workspace=apps/admin",
+    "build:customer": "npm run build --workspace=apps/customer",
+    "build:admin": "npm run build --workspace=apps/admin"
+  },
+  "dependencies": {
+    "@veggymart/shared": "*"
+  }
+}
