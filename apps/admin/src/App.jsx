@@ -7,6 +7,7 @@ import {
   TicketPercent, Plus, Pencil, Trash2, X
 } from "lucide-react";
 import { supabase } from "./lib/supabase";
+import CategoriesPage from "./CategoriesPage";
 import "./App.css";
 
 const menuItems = [
@@ -586,6 +587,7 @@ function AdminLogin({ onLogin }) {
   );
 }
 
+
 function ProductsPage() {
   const emptyForm = {
     name: "",
@@ -605,6 +607,8 @@ function ProductsPage() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [form, setForm] = useState(emptyForm);
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [variantId, setVariantId] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -616,38 +620,53 @@ function ProductsPage() {
     setLoading(true);
     setError("");
 
-    const [productResult, categoryResult, variantResult] =
-      await Promise.all([
-        supabase.from("products").select("*").order("created_at", {
-          ascending: false,
-        }),
-        supabase.from("categories").select("id, name").order("name"),
-        supabase.from("product_variants").select("*"),
-      ]);
+    const [
+      productResult,
+      categoryResult,
+      variantResult,
+      imageResult,
+    ] = await Promise.all([
+      supabase.from("products").select("*").order("created_at", {
+        ascending: false,
+      }),
+      supabase.from("categories").select("id, name").order("name"),
+      supabase.from("product_variants").select("*"),
+      supabase.from("product_images").select("*"),
+    ]);
 
-    if (productResult.error || categoryResult.error || variantResult.error) {
-      setError(
-        productResult.error?.message ||
-        categoryResult.error?.message ||
-        variantResult.error?.message
-      );
+    const loadError =
+      productResult.error ||
+      categoryResult.error ||
+      variantResult.error ||
+      imageResult.error;
+
+    if (loadError) {
+      setError(loadError.message);
       setLoading(false);
       return;
     }
 
     const variants = variantResult.data || [];
+    const images = imageResult.data || [];
 
     setProducts(
       (productResult.data || []).map(product => ({
         ...product,
-        variant: variants.find(v => v.product_id === product.id) || null,
+        variant:
+          variants.find(v => v.product_id === product.id) || null,
+        image:
+          images.find(
+            img =>
+              img.product_id === product.id && img.is_primary
+          ) ||
+          images.find(img => img.product_id === product.id) ||
+          null,
       }))
     );
 
     setCategories(categoryResult.data || []);
     setLoading(false);
   }
-
   useEffect(() => {
     loadProducts();
   }, []);
@@ -670,10 +689,34 @@ function ProductsPage() {
     }));
   }
 
+  function handleImageChange(e) {
+    const file = e.target.files?.[0];
+
+    if (!file) return;
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Please select a JPG, PNG or WebP image.");
+      e.target.value = "";
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setError("Image size must be less than 5 MB.");
+      e.target.value = "";
+      return;
+    }
+
+    setError("");
+    setImageFile(file);
+    setImagePreview(URL.createObjectURL(file));
+  }
+
   function openCreateForm() {
     setEditingId(null);
     setVariantId(null);
     setForm({ ...emptyForm });
+    setImageFile(null);
+    setImagePreview("");
     setError("");
     setShowForm(true);
   }
@@ -681,6 +724,8 @@ function ProductsPage() {
   function openEditForm(product) {
     setEditingId(product.id);
     setVariantId(product.variant?.id || null);
+    setImageFile(null);
+    setImagePreview(product.image?.image_url || "");
 
     setForm({
       name: product.name || "",
@@ -689,10 +734,14 @@ function ProductsPage() {
       brand: product.brand || "",
       description: product.description || "",
       price: String(product.variant?.price ?? ""),
-      compare_at_price: String(product.variant?.compare_at_price ?? ""),
+      compare_at_price: String(
+        product.variant?.compare_at_price ?? ""
+      ),
       unit: product.variant?.unit || "kg",
       quantity: String(product.variant?.quantity ?? "1"),
-      stock_quantity: String(product.variant?.stock_quantity ?? "0"),
+      stock_quantity: String(
+        product.variant?.stock_quantity ?? "0"
+      ),
       is_active: product.is_active,
       is_featured: product.is_featured,
     });
@@ -757,6 +806,72 @@ function ProductsPage() {
       productId = data.id;
     }
 
+    // Upload image to Supabase Storage
+    if (imageFile) {
+      const safeFileName = imageFile.name.replace(
+        /[^a-zA-Z0-9.-]/g,
+        "-"
+      );
+
+      const filePath =
+        `${productId}/${crypto.randomUUID()}-${safeFileName}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from("product-images")
+        .upload(filePath, imageFile, {
+          cacheControl: "3600",
+          upsert: false,
+        });
+
+      if (uploadError) {
+        setError(
+          "Product saved, but image upload failed: " +
+          uploadError.message
+        );
+        setSaving(false);
+        await loadProducts();
+        return;
+      }
+
+      const { data: publicUrlData } = supabase.storage
+        .from("product-images")
+        .getPublicUrl(filePath);
+
+      const imagePayload = {
+        product_id: productId,
+        image_url: publicUrlData.publicUrl,
+        alt_text: form.name.trim(),
+        is_primary: true,
+        sort_order: 0,
+      };
+
+      const existingImage = products.find(
+        p => p.id === productId
+      )?.image;
+
+      const imageQuery = existingImage?.id
+        ? supabase
+          .from("product_images")
+          .update(imagePayload)
+          .eq("id", existingImage.id)
+        : supabase
+          .from("product_images")
+          .insert(imagePayload);
+
+      const { error: imageError } = await imageQuery;
+
+      if (imageError) {
+        setError(
+          "Image uploaded, but image details could not be saved: " +
+          imageError.message
+        );
+        setSaving(false);
+        await loadProducts();
+        return;
+      }
+    }
+
+    // Save product price and stock
     const variantPayload = {
       product_id: productId,
       name: form.quantity + " " + form.unit,
@@ -775,7 +890,9 @@ function ProductsPage() {
         .from("product_variants")
         .update(variantPayload)
         .eq("id", variantId)
-      : supabase.from("product_variants").insert(variantPayload);
+      : supabase
+        .from("product_variants")
+        .insert(variantPayload);
 
     const { error: variantError } = await variantQuery;
 
@@ -793,7 +910,10 @@ function ProductsPage() {
     setForm({ ...emptyForm });
     setEditingId(null);
     setVariantId(null);
+    setImageFile(null);
+    setImagePreview("");
     setSaving(false);
+
     await loadProducts();
   }
 
@@ -857,12 +977,50 @@ function ProductsPage() {
               {products.map(product => (
                 <tr key={product.id}>
                   <td>
-                    <strong>{product.name}</strong>
-                    <small>{product.brand || product.slug}</small>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "12px",
+                      }}
+                    >
+                      {product.image?.image_url ? (
+                        <img
+                          src={product.image.image_url}
+                          alt={product.name}
+                          style={{
+                            width: "48px",
+                            height: "48px",
+                            objectFit: "cover",
+                            borderRadius: "8px",
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: "48px",
+                            height: "48px",
+                            borderRadius: "8px",
+                            background: "#edf3ee",
+                            display: "grid",
+                            placeItems: "center",
+                          }}
+                        >
+                          <Package size={20} />
+                        </div>
+                      )}
+
+                      <div>
+                        <strong>{product.name}</strong>
+                        <small>{product.brand || product.slug}</small>
+                      </div>
+                    </div>
                   </td>
 
                   <td>
-                    {categories.find(c => c.id === product.category_id)?.name || "—"}
+                    {categories.find(
+                      c => c.id === product.category_id
+                    )?.name || "—"}
                   </td>
 
                   <td>
@@ -871,19 +1029,33 @@ function ProductsPage() {
                       : "No price"}
                   </td>
 
-                  <td>{product.variant?.stock_quantity ?? "—"}</td>
+                  <td>
+                    {product.variant?.stock_quantity ?? "—"}
+                  </td>
 
                   <td>
-                    <span className={product.is_active ? "coupon-active" : "coupon-inactive"}>
+                    <span
+                      className={
+                        product.is_active
+                          ? "coupon-active"
+                          : "coupon-inactive"
+                      }
+                    >
                       {product.is_active ? "Active" : "Inactive"}
                     </span>
                   </td>
 
                   <td>
-                    <button onClick={() => openEditForm(product)} title="Edit">
+                    <button
+                      onClick={() => openEditForm(product)}
+                      title="Edit"
+                    >
                       <Pencil size={17} />
                     </button>
-                    <button onClick={() => deleteProduct(product.id)} title="Delete">
+                    <button
+                      onClick={() => deleteProduct(product.id)}
+                      title="Delete"
+                    >
                       <Trash2 size={17} />
                     </button>
                   </td>
@@ -902,7 +1074,11 @@ function ProductsPage() {
                 <h2>{editingId ? "Edit Product" : "Add Product"}</h2>
                 <p>Enter product information, pricing and stock.</p>
               </div>
-              <button type="button" onClick={() => setShowForm(false)}>
+
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+              >
                 <X />
               </button>
             </div>
@@ -910,17 +1086,31 @@ function ProductsPage() {
             <div className="coupon-form-grid">
               <label>
                 Product Name *
-                <input name="name" value={form.name} onChange={updateField} required />
+                <input
+                  name="name"
+                  value={form.name}
+                  onChange={updateField}
+                  required
+                />
               </label>
 
               <label>
                 Product Slug *
-                <input name="slug" value={form.slug} onChange={updateField} required />
+                <input
+                  name="slug"
+                  value={form.slug}
+                  onChange={updateField}
+                  required
+                />
               </label>
 
               <label>
                 Category
-                <select name="category_id" value={form.category_id} onChange={updateField}>
+                <select
+                  name="category_id"
+                  value={form.category_id}
+                  onChange={updateField}
+                >
                   <option value="">Select category</option>
                   {categories.map(category => (
                     <option key={category.id} value={category.id}>
@@ -932,22 +1122,45 @@ function ProductsPage() {
 
               <label>
                 Brand
-                <input name="brand" value={form.brand} onChange={updateField} />
+                <input
+                  name="brand"
+                  value={form.brand}
+                  onChange={updateField}
+                />
               </label>
 
               <label>
                 Price (₹) *
-                <input name="price" type="number" min="0.01" step="0.01" value={form.price} onChange={updateField} required />
+                <input
+                  name="price"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.price}
+                  onChange={updateField}
+                  required
+                />
               </label>
 
               <label>
                 Compare-at Price (₹)
-                <input name="compare_at_price" type="number" min="0" step="0.01" value={form.compare_at_price} onChange={updateField} />
+                <input
+                  name="compare_at_price"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.compare_at_price}
+                  onChange={updateField}
+                />
               </label>
 
               <label>
                 Unit
-                <select name="unit" value={form.unit} onChange={updateField}>
+                <select
+                  name="unit"
+                  value={form.unit}
+                  onChange={updateField}
+                >
                   <option value="kg">kg</option>
                   <option value="g">g</option>
                   <option value="piece">piece</option>
@@ -958,38 +1171,111 @@ function ProductsPage() {
 
               <label>
                 Quantity
-                <input name="quantity" type="number" min="0.01" step="0.01" value={form.quantity} onChange={updateField} required />
+                <input
+                  name="quantity"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.quantity}
+                  onChange={updateField}
+                  required
+                />
               </label>
 
               <label>
                 Stock Quantity
-                <input name="stock_quantity" type="number" min="0" step="0.01" value={form.stock_quantity} onChange={updateField} />
+                <input
+                  name="stock_quantity"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.stock_quantity}
+                  onChange={updateField}
+                />
+              </label>
+
+              {/* Product image upload */}
+              <label style={{ gridColumn: "1 / -1" }}>
+                Product Image
+
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleImageChange}
+                />
+
+                <small>
+                  Upload JPG, PNG or WebP. Maximum size: 5 MB.
+                </small>
+
+                {imagePreview && (
+                  <div style={{ marginTop: "12px" }}>
+                    <img
+                      src={imagePreview}
+                      alt="Product preview"
+                      style={{
+                        width: "140px",
+                        height: "120px",
+                        objectFit: "cover",
+                        borderRadius: "10px",
+                        border: "1px solid #dce3de",
+                      }}
+                    />
+                  </div>
+                )}
               </label>
 
               <label style={{ gridColumn: "1 / -1" }}>
                 Description
-                <textarea name="description" value={form.description} onChange={updateField} rows="3" />
+                <textarea
+                  name="description"
+                  value={form.description}
+                  onChange={updateField}
+                  rows="3"
+                />
               </label>
             </div>
 
             <label className="coupon-checkbox">
-              <input name="is_active" type="checkbox" checked={form.is_active} onChange={updateField} />
+              <input
+                name="is_active"
+                type="checkbox"
+                checked={form.is_active}
+                onChange={updateField}
+              />
               Active product
             </label>
 
             <label className="coupon-checkbox">
-              <input name="is_featured" type="checkbox" checked={form.is_featured} onChange={updateField} />
+              <input
+                name="is_featured"
+                type="checkbox"
+                checked={form.is_featured}
+                onChange={updateField}
+              />
               Featured product
             </label>
 
             {error && <div className="coupon-error">{error}</div>}
 
             <div className="coupon-modal-actions">
-              <button type="button" onClick={() => setShowForm(false)}>
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+              >
                 Cancel
               </button>
-              <button className="primary-button" type="submit" disabled={saving}>
-                {saving ? "Saving..." : editingId ? "Save Changes" : "Add Product"}
+
+              <button
+                className="primary-button"
+                type="submit"
+                disabled={saving}
+              >
+                {saving
+                  ? "Saving..."
+                  : editingId
+                    ? "Save Changes"
+                    : "Add Product"}
               </button>
             </div>
           </form>
@@ -998,6 +1284,7 @@ function ProductsPage() {
     </section>
   );
 }
+
 
 
 function App() {
@@ -1310,6 +1597,8 @@ function App() {
                 </section>
               </div>
             </>
+          ) : activePage === "Categories" ? (
+            <CategoriesPage />
           ) : activePage === "Products" ? (
             <ProductsPage />
           ) : activePage === "Coupons & Offers" ? (

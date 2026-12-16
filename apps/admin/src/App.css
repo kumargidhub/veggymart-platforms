@@ -781,3 +781,23 @@ button {
 .coupon-info-note p {
   margin: 5px 0;
 }
+.product-thumbnail {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.product-thumbnail-placeholder {
+  color: #888;
+  font-size: 12px;
+}
+
+.product-image-preview {
+  display: block;
+  width: 120px;
+  height: 120px;
+  object-fit: cover;
+  border-radius: 10px;
+  margin-top: 12px;
+}
