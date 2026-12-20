@@ -8,6 +8,11 @@ import {
 } from "lucide-react";
 import { supabase } from "./lib/supabase";
 import CategoriesPage from "./CategoriesPage";
+import InventoryPage from "./InventoryPage";
+import OrdersPage from "./OrdersPage";
+import CustomersPage from "./CustomersPage";
+import ReportsPage from "./ReportsPage";
+import SettingsPage from "./SettingsPage";
 import "./App.css";
 
 const menuItems = [
@@ -1602,9 +1607,19 @@ function App() {
           ) : activePage === "Products" ? (
             <ProductsPage />
           ) : activePage === "Coupons & Offers" ? (
-            <CouponsPage />
-          ) : (
-            <section className="panel page-placeholder">
+  <CouponsPage />
+) : activePage === "Inventory" ? (
+  <InventoryPage />
+  ) : activePage === "Orders" ? (
+  <OrdersPage />
+  ) : activePage === "Customers" ? (
+  <CustomersPage />
+  ) : activePage === "Reports" ? (
+  <ReportsPage />
+  ) : activePage === "Settings" ? (
+  <SettingsPage />
+) : (
+  <section className="panel page-placeholder">
               <div className="placeholder-icon">
                 {(() => {
                   const Icon = menuItems.find(
